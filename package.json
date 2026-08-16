@@ -1,0 +1,23 @@
+{
+  "name": "mybatis-sql-expander",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Expands MyBatis dynamic SQL XML fragments (if/where/trim/foreach/choose) into plain SQL for pasting into a SQL client.",
+  "license": "MIT",
+  "author": "mura5516k",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mura5516k/mybatis-sql-expander.git"
+  },
+  "homepage": "https://github.com/mura5516k/mybatis-sql-expander#readme",
+  "bugs": {
+    "url": "https://github.com/mura5516k/mybatis-sql-expander/issues"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

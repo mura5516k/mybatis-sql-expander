@@ -1,0 +1,11 @@
+# Node
+node_modules/
+
+# Java/Gradle desktop app build output (large, regenerable; the exe
+# installer is distributed via GitHub Releases instead, not committed here)
+desktop/build/
+desktop/.gradle/
+
+# OS cruft
+Thumbs.db
+.DS_Store

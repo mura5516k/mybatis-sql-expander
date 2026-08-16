@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>MyBatis SQL Expander</title>
+<meta name="description" content="MyBatis動的SQL断片をパラメータ埋め込み済みの素のSQLに展開するローカルツール（通信なし）" />
+<script>
+  // Applied before first paint to avoid a light/dark flash. Reads only
+  // localStorage (no network) and never touches the value the user pastes.
+  (function () {
+    try {
+      var raw = localStorage.getItem('mybatis-sql-expander:v1');
+      var theme = raw && JSON.parse(raw).theme === 'light' ? 'light' : 'dark';
+      document.documentElement.dataset.theme = theme;
+    } catch (e) {
+      document.documentElement.dataset.theme = 'dark';
+    }
+  })();
+</script>
+<style>
+  :root {
+    --bg: #1e1e1e;
+    --bg-alt: #181818;
+    --panel: #252526;
+    --panel-alt: #2d2d2d;
+    --border: #3c3c3c;
+    --fg: #d4d4d4;
+    --fg-muted: #9aa0a6;
+    --accent: #4fc1ff;
+    --accent-fg: #05202b;
+    --danger: #f14c4c;
+    --danger-bg: #3a1f1f;
+    --input-bg: #2d2d2d;
+    --focus: #4fc1ff;
+    --font-mono: ui-monospace, Consolas, 'Courier New', monospace;
+    --font-ui: system-ui, -apple-system, 'Segoe UI', sans-serif;
+  }
+  :root[data-theme='light'] {
+    --bg: #ffffff;
+    --bg-alt: #f5f5f5;
+    --panel: #f3f3f3;
+    --panel-alt: #ececec;
+    --border: #d0d0d0;
+    --fg: #1e1e1e;
+    --fg-muted: #5f6368;
+    --accent: #005fb8;
+    --accent-fg: #ffffff;
+    --danger: #b3261e;
+    --danger-bg: #fbe9e7;
+    --input-bg: #ffffff;
+    --focus: #005fb8;
+  }
+
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: var(--font-ui);
+    line-height: 1.5;
+  }
+  .mono, textarea, pre, code, input, select {
+    font-family: var(--font-mono);
+  }
+  select, button {
+    font-family: var(--font-ui);
+  }
+  h1, h2, h3 { margin: 0 0 0.5em; font-weight: 600; }
+  h1 { font-size: 1.1rem; }
+  h2 { font-size: 0.95rem; color: var(--fg-muted); text-transform: uppercase; letter-spacing: 0.03em; }
+
+  a { color: var(--accent); }
+
+  button {
+    background: var(--panel-alt);
+    color: var(--fg);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 0.4em 0.9em;
+    cursor: pointer;
+    font-size: 0.9rem;
+  }
+  button:hover { border-color: var(--accent); }
+  button:disabled { opacity: 0.6; cursor: default; }
+  button.primary {
+    background: var(--accent);
+    color: var(--accent-fg);
+    border-color: var(--accent);
+    font-weight: 600;
+  }
+  :focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 1px;
+  }
+
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1em;
+    padding: 0.75em 1em;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-alt);
+  }
+  header .actions { display: flex; gap: 0.5em; }
+
+  /*
+   * Flexbox on purpose, not CSS Grid: this app also renders inside a
+   * JavaFX WebView (an older/embedded WebKit), where `grid-template-columns:
+   * 1fr 1fr` was observed to size columns by content instead of splitting
+   * evenly (a "grid blowout" - `min-width: 0` on the grid item didn't help),
+   * pushing the right pane off-screen. Flexbox with explicit min-width: 0
+   * is far more consistently implemented across engines and gives the same
+   * visual result.
+   */
+  main {
+    padding: 1em;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1em;
+    max-width: 1600px;
+    margin: 0 auto;
+  }
+  .input-pane, .output-pane {
+    flex: 1 1 460px;
+    min-width: 0;
+  }
+  @media (max-width: 900px) {
+    .input-pane, .output-pane { flex-basis: 100%; }
+  }
+
+  .pane {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 0.75em;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5em;
+    min-width: 0;
+  }
+  .controls-pane {
+    flex: 1 1 100%;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1em;
+  }
+  .controls-pane > .pane { flex: 1 1 280px; min-width: 260px; max-height: 340px; }
+
+  textarea {
+    width: 100%;
+    resize: vertical;
+    background: var(--input-bg);
+    color: var(--fg);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 0.6em;
+    font-size: 0.85rem;
+    line-height: 1.4;
+    tab-size: 2;
+  }
+  #xml-input { min-height: 320px; }
+  #sql-output { min-height: 320px; }
+
+  #parse-error {
+    color: var(--danger);
+    background: var(--danger-bg);
+    border: 1px solid var(--danger);
+    border-radius: 4px;
+    padding: 0.5em 0.7em;
+    font-size: 0.85rem;
+    white-space: pre-wrap;
+  }
+  #parse-error[hidden] { display: none; }
+
+  .pane-scroll { overflow: auto; }
+
+  table { width: 100%; min-width: 360px; border-collapse: collapse; table-layout: fixed; font-size: 0.85rem; }
+  th, td { text-align: left; padding: 0.35em 0.4em; border-bottom: 1px solid var(--border); vertical-align: middle; overflow: hidden; }
+  th { color: var(--fg-muted); font-weight: 500; }
+  td.param-value select, td.param-value input, td select { width: 100%; box-sizing: border-box; }
+  td select, td input {
+    background: var(--input-bg);
+    color: var(--fg);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 0.3em 0.3em;
+    font-size: 0.8rem;
+  }
+
+  .badge {
+    display: inline-block;
+    margin-left: 0.4em;
+    padding: 0.05em 0.4em;
+    border-radius: 3px;
+    font-size: 0.7rem;
+    font-family: var(--font-mono);
+    border: 1px solid var(--border);
+    color: var(--fg-muted);
+  }
+  .badge-dollar { color: var(--danger); border-color: var(--danger); }
+  .badge-foreach { color: var(--accent); border-color: var(--accent); }
+
+  .branch-node { padding: 0.15em 0; }
+  .branch-label { display: inline-flex; align-items: center; gap: 0.4em; cursor: pointer; }
+  .branch-tag {
+    font-size: 0.7rem;
+    text-transform: uppercase;
+    color: var(--fg-muted);
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    padding: 0 0.3em;
+  }
+  .branch-test { font-size: 0.85rem; }
+  .choose-node { margin-top: 0.3em; }
+
+  .foreach-row { padding: 0.3em 0; }
+  .foreach-row label { display: flex; align-items: center; gap: 0.5em; }
+  .foreach-row input[type='number'] { width: 5em; margin-left: auto; }
+
+  .muted { color: var(--fg-muted); font-size: 0.85rem; }
+
+  footer {
+    text-align: center;
+    color: var(--fg-muted);
+    font-size: 0.75rem;
+    padding: 1em;
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>MyBatis SQL Expander</h1>
+  <div class="actions">
+    <button type="button" id="clear-btn">クリア</button>
+    <button type="button" id="theme-toggle" aria-pressed="false">☀ ライト表示</button>
+  </div>
+</header>
+
+<main>
+  <section class="pane input-pane">
+    <h2>MyBatis XML断片</h2>
+    <textarea id="xml-input" class="mono" spellcheck="false" aria-label="MyBatis XML断片の入力"
+      placeholder="MyBatisのXML断片を貼り付けてください"></textarea>
+    <div id="parse-error" role="alert" hidden></div>
+  </section>
+
+  <section class="pane output-pane">
+    <div style="display:flex; align-items:center; justify-content:space-between;">
+      <h2 style="margin:0;">展開後のSQL</h2>
+      <button type="button" id="copy-btn" class="primary">コピー</button>
+    </div>
+    <textarea id="sql-output" class="mono" readonly aria-label="展開後のSQL（読み取り専用）"></textarea>
+  </section>
+
+  <section class="controls-pane">
+    <div class="pane">
+      <h2>パラメータ</h2>
+      <div class="pane-scroll">
+        <table>
+          <colgroup>
+            <col style="width: 34%" />
+            <col style="width: 8.5em" />
+            <col />
+          </colgroup>
+          <thead>
+            <tr><th>名前</th><th>型</th><th>値</th></tr>
+          </thead>
+          <tbody id="param-table-body"></tbody>
+        </table>
+        <p id="param-table-empty" class="muted">検出されたパラメータはありません</p>
+      </div>
+    </div>
+
+    <div class="pane">
+      <h2>分岐 (if / choose)</h2>
+      <div class="pane-scroll" id="branch-panel"></div>
+    </div>
+
+    <div class="pane">
+      <h2>foreach 要素数</h2>
+      <div class="pane-scroll" id="foreach-panel"></div>
+    </div>
+  </section>
+</main>
+
+<footer>すべての処理はこのタブ内で完結します。ネットワーク通信は行いません。</footer>
+
+<script>
+/*__BUNDLE__*/
+</script>
+</body>
+</html>

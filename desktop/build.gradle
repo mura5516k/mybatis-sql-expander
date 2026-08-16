@@ -1,0 +1,187 @@
+import org.gradle.internal.os.OperatingSystem
+import org.gradle.jvm.toolchain.JavaLanguageVersion
+import org.gradle.jvm.toolchain.JavaToolchainService
+
+plugins {
+    id 'application'
+    id 'com.gradleup.shadow' version '8.3.5'
+}
+
+group = 'com.mura.mybatissqlexpander'
+version = '0.1.0'
+
+repositories {
+    mavenCentral()
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(17)
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+// JavaFX is deliberately consumed as plain classpath jars (not the module
+// path). This avoids jlink needing to know about javafx.* modules at all -
+// the runtime image only needs ordinary JDK modules, and JavaFX (including
+// its bundled native WebKit libraries for WebView) just rides along in the
+// application's fat jar, exactly like any other classpath dependency.
+def javafxVersion = '21.0.4'
+dependencies {
+    implementation "org.openjfx:javafx-base:${javafxVersion}:win"
+    implementation "org.openjfx:javafx-graphics:${javafxVersion}:win"
+    implementation "org.openjfx:javafx-controls:${javafxVersion}:win"
+    implementation "org.openjfx:javafx-web:${javafxVersion}:win"
+    // WebEngine touches javafx-media classes at class-init time (HTML5
+    // <video>/<audio> support), even though this app never plays media.
+    implementation "org.openjfx:javafx-media:${javafxVersion}:win"
+}
+
+application {
+    // NOT MainApp (the javafx.application.Application subclass) directly:
+    // some JDK launchers special-case "Main-Class extends Application" and
+    // refuse to start with "JavaFX runtime components are missing" when
+    // JavaFX isn't on the module path, even though it's present on the
+    // classpath. A plain delegating Launcher class sidesteps that check.
+    mainClass = 'com.mura.mybatissqlexpander.desktop.Launcher'
+}
+
+// ---- bundle the JS/HTML build output (built by `node build.mjs` on the
+// Node side, in the parent project) as an app resource. This project never
+// edits that HTML; it only packages it. ----
+def webResourcesDir = layout.buildDirectory.dir('generated-resources/webapp')
+def jsDistHtml = layout.projectDirectory.dir('..').file('dist/index.html')
+
+tasks.register('syncWebAsset', Copy) {
+    group = 'build'
+    description = 'Copies the JS-built dist/index.html into this app\'s bundled resources.'
+    doFirst {
+        if (!jsDistHtml.asFile.exists()) {
+            throw new GradleException(
+                "dist/index.html not found at ${jsDistHtml.asFile.absolutePath}.\n" +
+                'Run `node build.mjs` in the project root (mybatis-sql-expander/) first.'
+            )
+        }
+    }
+    from(jsDistHtml) {
+        rename { 'index.html' }
+    }
+    into(webResourcesDir)
+}
+
+sourceSets {
+    main {
+        resources {
+            srcDir(webResourcesDir)
+        }
+    }
+}
+
+tasks.named('processResources') {
+    dependsOn('syncWebAsset')
+}
+
+shadowJar {
+    archiveBaseName = 'mybatis-sql-expander'
+    archiveClassifier = 'all'
+    mergeServiceFiles()
+}
+
+// ---- Windows exe installer (jpackage), following the same pattern already
+// proven in code-anonymizer/ui/build.gradle. ----
+
+def toolchainService = project.extensions.getByType(JavaToolchainService)
+def jdk17Home = toolchainService.launcherFor {
+    languageVersion = JavaLanguageVersion.of(17)
+}.map { it.metadata.installationPath.asFile.absolutePath }
+
+def jpackageOutputDir = layout.buildDirectory.dir('jpackage')
+
+def findWixBinDir = {
+    def wixRoot = System.getenv('WIX')
+    if (wixRoot) {
+        def candidate = new File(wixRoot, 'bin')
+        if (new File(candidate, 'candle.exe').exists()) {
+            return candidate.absolutePath
+        }
+    }
+    def searchRoots = [
+        System.getenv('ProgramFiles(x86)'),
+        System.getenv('ProgramFiles')
+    ].findAll { it }.collect { new File(it) }
+
+    for (root in searchRoots) {
+        if (!root.exists()) {
+            continue
+        }
+        def match = root.listFiles()
+                ?.findAll { it.isDirectory() && it.name.toLowerCase().startsWith('wix toolset') }
+                ?.sort { it.name }
+                ?.reverse()
+                ?.find { new File(it, 'bin/candle.exe').exists() }
+        if (match) {
+            return new File(match, 'bin').absolutePath
+        }
+    }
+    return null
+}
+
+tasks.register('jpackage', Exec) {
+    group = 'distribution'
+    description = 'Builds a Windows exe installer with jpackage (Windows only, requires WiX Toolset 3.x).'
+    dependsOn tasks.named('shadowJar')
+
+    doFirst {
+        if (!OperatingSystem.current().isWindows()) {
+            throw new GradleException('jpackage must run on a Windows machine with WiX Toolset 3.x installed.')
+        }
+        def outDir = jpackageOutputDir.get().asFile
+        if (outDir.exists()) {
+            outDir.eachFile { f ->
+                f.setWritable(true)
+                if (!f.delete()) {
+                    throw new GradleException("Could not delete previous output: ${f}")
+                }
+            }
+        }
+        outDir.mkdirs()
+
+        def wixBinDir = findWixBinDir()
+        if (wixBinDir == null) {
+            throw new GradleException(
+                'WiX Toolset (candle.exe / light.exe) not found. Set the WIX environment variable, ' +
+                'or install to "C:\\Program Files (x86)\\WiX Toolset vX.X".'
+            )
+        }
+        environment 'PATH', "${wixBinDir};${System.getenv('PATH')}"
+    }
+
+    executable = "${jdk17Home.get()}/bin/jpackage"
+    args = [
+        '--type', 'exe',
+        '--name', 'MyBatisSqlExpander',
+        '--app-version', project.version.toString(),
+        '--input', tasks.named('shadowJar').get().destinationDirectory.get().asFile.absolutePath,
+        '--main-jar', tasks.named('shadowJar').get().archiveFileName.get(),
+        '--main-class', 'com.mura.mybatissqlexpander.desktop.Launcher',
+        // No --runtime-image: let jpackage jlink its own runtime via jdeps
+        // analysis of the actual jar. A manually curated --add-modules list
+        // was missing java.net.http (WebEngine's internal networking needs
+        // it even for file:// loads) AND, even after adding it, still
+        // crashed the JVM inside WebEngine.executeScript with
+        // EXCEPTION_ACCESS_VIOLATION under any JIT tier (only avoided with
+        // -Xint) - jpackage's own automatic linking doesn't have either
+        // problem, so don't second-guess it with a manual module list here.
+        '--dest', jpackageOutputDir.get().asFile.absolutePath,
+        // Per-user install (no admin/UAC required): this app targets
+        // general, non-technical users, so a per-machine Program Files
+        // install (which requires elevation) is more friction than needed.
+        '--win-per-user-install',
+        '--win-menu',
+        '--win-shortcut',
+        '--win-dir-chooser'
+    ]
+}
